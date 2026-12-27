@@ -125,16 +125,14 @@ Edits appear in the browser as you save. Press Ctrl+C to stop.
    docker compose up --build -d
    ```
 
-3. Check it the same way, with steps 4 and 5 above.
+3. Check it the same way, with steps 4 and 5 above. Edits appear in the browser as
+   you save, on Windows too.
 
 ```bash
 docker compose logs -f              # watch the output, Ctrl+C to leave
 docker compose up --build -d -V     # start again after changing packages
 docker compose down                 # stop
 ```
-
-On Windows, edits do not appear by themselves in Docker. See
-[Common problems](#common-problems).
 
 ## Environment variables
 
@@ -290,5 +288,4 @@ kept outside this repository, by the HIMTI team that runs the server.
 | `/reregister` goes back to the dashboard | Renewal is closed, which is the default after seeding, or this account already renewed. An admin opens it in Internal Tools |
 | "We could not send the link" for a BINUS email | The backend has no real `RESEND_API_KEY`. Choose a Non-BINUS path locally |
 | The confirmation email opens the wrong site | Set `REGISTRATION_FRONTEND_URL` in the backend to this site's address |
-| Edits do not appear with Docker on Windows | Windows does not tell the container about file changes. Run `docker compose restart` and reload, or use `npm run dev` without Docker |
 | Tests fail with `Test timed out` | The computer is short on memory. Close other programs or run `npm test -- --maxWorkers=2` |
