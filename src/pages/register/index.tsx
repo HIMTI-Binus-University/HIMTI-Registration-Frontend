@@ -7,9 +7,19 @@ import {
   Pencil,
   Send,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import axios from "axios";
 import { signOut } from "@/api/auth";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,7 +32,10 @@ import {
   useMembershipStatus,
   useReregisterCurrentUser,
 } from "@/api/membership/queries";
-import type { UserRegistrationOptions } from "@/api/users/queries";
+import type { UserProfile, UserRegistrationOptions } from "@/api/users/queries";
+import apiClient from "@/config/api-client";
+import { apiPaths } from "@/constants/api";
+import { queryKeys } from "@/constants/query-keys";
 import {
   buildRegistrationPayload,
   type InstitutionType,
@@ -40,10 +53,12 @@ import {
 } from "@/utils/return-path";
 import {
   clearRegistrationDraft,
+  clearRegistrationDrafts,
   readRegistrationDraft,
   writeRegistrationDraft,
 } from "@/pages/register/draft";
-import { parseApiError } from "@/api/api-error";
+import { describeFailure, type RegistrationFailure } from "./failure";
+import { normalizeField, normalizeRegistration } from "./normalize";
 import {
   validateRegistrationStep,
   validBinusEmail,
@@ -82,6 +97,9 @@ const institutionKeys: Array<keyof RegistrationData> = [
   "affiliation",
 ];
 
+const pathKey = (data: RegistrationData) =>
+  `${data.userType}/${data.institutionType}`;
+
 const membershipPositions: Array<{
   display: MembershipPosition;
   value: MembershipPositionValue;
@@ -100,17 +118,99 @@ const displayMembershipPosition = (
 type VerificationNotice = {
   type: "success" | "info" | "error";
   message: string;
+  action?: RegistrationFailure["action"];
 } | null;
+
+const focusRing =
+  "focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2";
+// 16px on phones, because iOS zooms the page in on anything smaller.
+const controlClass = "h-11 w-full rounded-xl border px-3 text-base sm:text-sm";
+
+function FieldLabel({
+  name,
+  label,
+  required,
+}: {
+  name: string;
+  label: string;
+  required: boolean;
+}) {
+  return (
+    <label
+      htmlFor={name}
+      className="block text-sm font-semibold text-brand-ink"
+    >
+      {label}
+      {required && (
+        <span className="ml-1 text-brand-blue" aria-hidden="true">
+          *
+        </span>
+      )}
+    </label>
+  );
+}
+
+function FieldError({ name, error }: { name: string; error?: string }) {
+  if (!error) return null;
+  return (
+    <p id={`${name}-error`} className="mt-1 text-xs text-red-700">
+      {error}
+    </p>
+  );
+}
+
+function StepHeading({
+  headingRef,
+  children,
+}: {
+  headingRef: Ref<HTMLHeadingElement>;
+  children: ReactNode;
+}) {
+  return (
+    <h2
+      ref={headingRef}
+      tabIndex={-1}
+      className="text-lg font-bold text-brand-navy outline-none"
+    >
+      {children}
+    </h2>
+  );
+}
+
+function FailureLink({
+  action,
+  returnTo,
+}: {
+  action: RegistrationFailure["action"];
+  returnTo: string;
+}) {
+  if (!action) return null;
+  // A full page load, so nothing remembered about the account is out of date.
+  return (
+    <a
+      href={
+        action === "dashboard"
+          ? "/dashboard"
+          : `/login?returnTo=${encodeURIComponent(returnTo)}`
+      }
+      className={`mt-1 inline-flex min-h-11 items-center rounded-lg font-bold underline underline-offset-4 ${focusRing}`}
+    >
+      {action === "dashboard" ? "Open dashboard" : "Sign in again"}
+    </a>
+  );
+}
 
 function Field({
   label,
   name,
   value,
   onChange,
+  onBlur,
   required = true,
   type = "text",
   inputMode,
-  pattern,
+  autoComplete = "off",
+  plainText = false,
   placeholder,
   readOnly = false,
   error,
@@ -119,57 +219,44 @@ function Field({
   name: keyof RegistrationData;
   value: string;
   onChange: (name: keyof RegistrationData, value: string) => void;
+  onBlur?: (name: keyof RegistrationData) => void;
   required?: boolean;
   type?: string;
-  inputMode?: "numeric";
-  pattern?: string;
+  inputMode?: "numeric" | "tel";
+  autoComplete?: string;
+  /** Turns off capital letters and spelling fixes, for IDs and addresses. */
+  plainText?: boolean;
   placeholder?: string;
   readOnly?: boolean;
   error?: string;
 }) {
   return (
-    <label className="block text-sm font-semibold text-brand-ink">
-      <span>
-        {label}
-        {required && (
-          <span className="ml-1 text-brand-blue" aria-hidden="true">
-            *
-          </span>
-        )}
-      </span>
+    <div>
+      <FieldLabel name={name} label={label} required={required} />
       <input
+        id={name}
         name={name}
         type={type}
         value={value}
         inputMode={inputMode}
-        pattern={pattern}
-        maxLength={
-          name === "phone"
-            ? 20
-            : name === "nim"
-              ? inputMode === "numeric"
-                ? 10
-                : 50
-              : undefined
-        }
+        autoComplete={autoComplete}
+        enterKeyHint="next"
+        {...(plainText && {
+          autoCapitalize: "none",
+          autoCorrect: "off",
+          spellCheck: false,
+        })}
         required={required}
         readOnly={readOnly}
         placeholder={placeholder}
         aria-invalid={!!error}
         aria-describedby={error ? `${name}-error` : undefined}
-        onChange={(event) => {
-          if (inputMode === "numeric" && /[^0-9]/.test(event.target.value))
-            return;
-          onChange(name, event.target.value);
-        }}
-        className={`mt-2 h-11 w-full rounded-xl border bg-white px-3 text-sm font-medium text-brand-ink outline-none transition focus:ring-2 read-only:bg-slate-100 read-only:text-brand-slate ${error ? "border-red-500 focus:ring-red-200" : "border-brand-blue/15 focus:border-brand-blue focus:ring-brand-blue/15"}`}
+        onChange={(event) => onChange(name, event.target.value)}
+        onBlur={() => onBlur?.(name)}
+        className={`mt-2 ${controlClass} bg-white font-medium text-brand-ink outline-none transition focus:ring-2 read-only:bg-slate-100 read-only:text-brand-slate ${error ? "border-red-500 focus:ring-red-200" : "border-brand-blue/15 focus:border-brand-blue focus:ring-brand-blue/15"}`}
       />
-      {error && (
-        <span id={`${name}-error`} className="mt-1 block text-xs text-red-700">
-          {error}
-        </span>
-      )}
-    </label>
+      <FieldError name={name} error={error} />
+    </div>
   );
 }
 
@@ -189,22 +276,18 @@ function SelectField({
   error?: string;
 }) {
   return (
-    <label className="block text-sm font-semibold text-brand-ink">
-      <span>
-        {label}
-        <span className="ml-1 text-brand-blue" aria-hidden="true">
-          *
-        </span>
-      </span>
+    <div>
+      <FieldLabel name={name} label={label} required />
       <span className="relative mt-2 block">
         <select
+          id={name}
           name={name}
           value={value}
           required
           onChange={(event) => onChange(name, event.target.value)}
           aria-invalid={!!error}
           aria-describedby={error ? `${name}-error` : undefined}
-          className={`h-11 w-full appearance-none rounded-xl border bg-white px-3 pr-9 text-sm font-medium text-brand-ink outline-none focus:ring-2 ${error ? "border-red-500 focus:ring-red-200" : "border-brand-blue/15 focus:border-brand-blue focus:ring-brand-blue/15"}`}
+          className={`${controlClass} appearance-none bg-white pr-9 font-medium text-brand-ink outline-none focus:ring-2 ${error ? "border-red-500 focus:ring-red-200" : "border-brand-blue/15 focus:border-brand-blue focus:ring-brand-blue/15"}`}
         >
           <option value="">Choose one</option>
           {options.map((option) => (
@@ -215,12 +298,39 @@ function SelectField({
         </select>
         <ChevronDown className="pointer-events-none absolute right-3 top-3 size-5 text-brand-slate" />
       </span>
+      <FieldError name={name} error={error} />
+    </div>
+  );
+}
+
+function ChoiceGroup({
+  id,
+  error,
+  className,
+  children,
+}: {
+  /** The heading above the group must have the id `${id}-label`. */
+  id: string;
+  error?: string;
+  className: string;
+  children: ReactNode;
+}) {
+  return (
+    <>
       {error && (
-        <span id={`${name}-error`} className="mt-1 block text-xs text-red-700">
+        <p id={`${id}-error`} className="mt-2 text-sm text-red-700">
           {error}
-        </span>
+        </p>
       )}
-    </label>
+      <div
+        role="group"
+        aria-labelledby={`${id}-label`}
+        aria-describedby={error ? `${id}-error` : undefined}
+        className={`mt-4 grid gap-3 ${className}`}
+      >
+        {children}
+      </div>
+    </>
   );
 }
 
@@ -228,24 +338,19 @@ function Choice({
   label,
   selected,
   onClick,
-  disabled = false,
-  errorId,
+  invalid,
 }: {
   label: string;
   selected: boolean;
   onClick: () => void;
-  disabled?: boolean;
-  errorId?: string;
+  invalid: boolean;
 }) {
   return (
     <button
       type="button"
       aria-pressed={selected}
-      aria-invalid={!!errorId}
-      aria-describedby={errorId}
       onClick={onClick}
-      disabled={disabled}
-      className={`rounded-2xl border p-4 text-left transition focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 ${errorId ? "border-red-500" : selected ? "border-brand-blue bg-brand-pale text-brand-blue shadow-sm" : "border-brand-blue/15 bg-white hover:border-brand-blue/40"}`}
+      className={`rounded-2xl border p-4 text-left transition ${focusRing} ${invalid ? "border-red-500" : selected ? "border-brand-blue bg-brand-pale text-brand-blue shadow-sm" : "border-brand-blue/15 bg-white hover:border-brand-blue/40"}`}
     >
       <span className="flex items-center justify-between font-bold">
         {label}
@@ -276,10 +381,12 @@ export default function RegisterPage({
   const [step, setStep] = useState(0);
   const [data, setData] = useState(initialData);
   const [errors, setErrors] = useState<string[]>([]);
+  const [errorAction, setErrorAction] =
+    useState<RegistrationFailure["action"]>();
   const [fieldErrors, setFieldErrors] = useState<RegistrationErrors>({});
   const [submitted, setSubmitted] = useState(false);
   const [pathNotice, setPathNotice] = useState("");
-  const [emailVerified, setEmailVerified] = useState(false);
+  const [unavailableChoices, setUnavailableChoices] = useState("");
   const [verificationSent, setVerificationSent] = useState(false);
   const [verificationChecking, setVerificationChecking] = useState(false);
   const [verificationNotice, setVerificationNotice] =
@@ -289,6 +396,13 @@ export default function RegisterPage({
   const [switchAccountError, setSwitchAccountError] = useState("");
   const hydratedProfile = useRef(false);
   const firstError = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLElement>(null);
+  const stepHeading = useRef<HTMLHeadingElement>(null);
+  const completeHeading = useRef<HTMLHeadingElement>(null);
+  const movedStep = useRef(false);
+  const movedAt = useRef(0);
+  // What was typed for each path, so choosing a path again brings it back.
+  const pathDetails = useRef<Record<string, Partial<RegistrationData>>>({});
   const verificationGeneration = useRef(0);
   const emailRef = useRef("");
   const navigate = useNavigate();
@@ -315,6 +429,20 @@ export default function RegisterPage({
     [membershipPeriod?.id, profile.data, reregister],
   );
 
+  const formPath = reregister ? "/reregister" : "/register";
+  const emailVerified = Boolean(
+    profile.data?.outlookEmailVerified &&
+    profile.data.outlookEmail?.toLowerCase() ===
+      data.binusEmail.trim().toLowerCase(),
+  );
+  const loadFailed =
+    (!options.data && options.isError) ||
+    (!membershipStatus.data && membershipStatus.isError);
+  const retryLoad = () => {
+    if (!options.data) void options.refetch();
+    if (!membershipStatus.data) void membershipStatus.refetch();
+  };
+
   const switchAccount = async () => {
     setSwitchingAccount(true);
     setSwitchAccountError("");
@@ -324,7 +452,9 @@ export default function RegisterPage({
       queryClient.clear();
       navigate("/login", { replace: true });
     } catch {
-      setSwitchAccountError("Could not switch accounts. Please try again.");
+      setSwitchAccountError(
+        "Could not switch accounts. You are still signed in. Check your internet, then try again.",
+      );
     } finally {
       setSwitchingAccount(false);
     }
@@ -332,10 +462,12 @@ export default function RegisterPage({
 
   useEffect(() => {
     const user = profile.data;
-    if (!user || !draftContext || membershipStatus.isPending || !options.data)
+    // Drafts are stored per period, so wait for the period before reading one.
+    if (!user || !draftContext || !membershipStatus.data || !options.data)
       return;
     if (!hydratedProfile.current) {
       hydratedProfile.current = true;
+      clearRegistrationDrafts(user.id);
       const profileData: RegistrationData = {
         userType:
           user.memberType === "STUDENT"
@@ -389,22 +521,27 @@ export default function RegisterPage({
       restoredData.batch = restoredData.nim.slice(0, 2);
       if (!reregister) restoredData.membershipPosition = "Member";
 
-      if (draft && restoredData.institutionType === "BINUS" && options.data) {
+      const unavailable: string[] = [];
+      if (draft && restoredData.institutionType === "BINUS") {
         if (
           restoredData.region &&
           !options.data.binusRegions.some(
             (region) => region.id === restoredData.region,
           )
-        )
+        ) {
           restoredData.region = "";
+          unavailable.push("BINUS region");
+        }
         if (
           restoredData.userType === "Student" &&
           restoredData.major &&
           !options.data.studyPrograms.some(
             (program) => program.id === restoredData.major,
           )
-        )
+        ) {
           restoredData.major = "";
+          unavailable.push("BINUS major");
+        }
       }
       const verified = Boolean(
         user.outlookEmailVerified &&
@@ -412,6 +549,7 @@ export default function RegisterPage({
           restoredData.binusEmail.trim().toLowerCase(),
       );
       setData(restoredData);
+      setUnavailableChoices(unavailable.join(" and "));
       emailRef.current = restoredData.binusEmail.trim().toLowerCase();
       const context = {
         options: options.data,
@@ -435,13 +573,11 @@ export default function RegisterPage({
             restoredData.binusEmail.toLowerCase(),
         ),
       );
-      setEmailVerified(verified);
       setDraftReady(true);
     }
   }, [
     draftContext,
-    membershipStatus.isPending,
-    membershipStatus.data?.currentPosition,
+    membershipStatus.data,
     membershipPeriod,
     options.data,
     profile.data,
@@ -449,21 +585,50 @@ export default function RegisterPage({
   ]);
 
   useEffect(() => {
-    if (!draftReady || !draftContext || submitted) return;
+    if (!draftReady || !draftContext || submitted || saveProfile.isPending)
+      return;
     writeRegistrationDraft(draftContext, {
       step,
       data,
-      verificationSentFor: verificationSent ? data.binusEmail : null,
+      verificationSentFor:
+        verificationSent && !emailVerified ? data.binusEmail : null,
     });
-  }, [data, draftContext, draftReady, step, submitted, verificationSent]);
+  }, [
+    data,
+    draftContext,
+    draftReady,
+    emailVerified,
+    saveProfile.isPending,
+    step,
+    submitted,
+    verificationSent,
+  ]);
 
+  useEffect(() => {
+    if (!movedStep.current) return;
+    movedStep.current = false;
+    card.current?.scrollIntoView?.({ block: "start" });
+    stepHeading.current?.focus({ preventScroll: true });
+  }, [step]);
   useEffect(() => {
     if (errors.length) firstError.current?.focus();
   }, [errors]);
+  useEffect(() => {
+    if (submitted) completeHeading.current?.focus();
+  }, [submitted]);
+
+  const goToStep = (target: number) => {
+    movedStep.current = target !== step;
+    movedAt.current = Date.now();
+    setStep(target);
+  };
+  const clearErrors = () => {
+    setErrors([]);
+    setErrorAction(undefined);
+  };
   const resetVerification = () => {
     verificationGeneration.current++;
     setVerificationSent(false);
-    setEmailVerified(false);
     setVerificationNotice(null);
     setVerificationChecking(false);
   };
@@ -482,9 +647,15 @@ export default function RegisterPage({
       emailRef.current = value.trim().toLowerCase();
       resetVerification();
     }
+    if (name === "region" || name === "major") setUnavailableChoices("");
     setFieldErrors((current) => ({ ...current, [name]: undefined }));
-    setErrors([]);
+    clearErrors();
   };
+  const tidy = (name: keyof RegistrationData) =>
+    setData((current) => ({
+      ...current,
+      [name]: normalizeField(name, current[name], current.institutionType),
+    }));
 
   const sendVerificationLink = () => {
     const email = data.binusEmail.trim().toLowerCase();
@@ -511,7 +682,8 @@ export default function RegisterPage({
         setVerificationSent(true);
         setVerificationNotice({
           type: "info",
-          message: `A new verification link was sent to ${email}.`,
+          message:
+            "Link sent. It works for 1 hour. If you cannot find it, check your junk folder.",
         });
       },
       onError: (error) => {
@@ -522,7 +694,7 @@ export default function RegisterPage({
           return;
         setVerificationNotice({
           type: "error",
-          message: parseApiError(error).message,
+          ...describeFailure(error, "send the link"),
         });
       },
     });
@@ -534,17 +706,23 @@ export default function RegisterPage({
     setVerificationChecking(true);
     setVerificationNotice(null);
     try {
-      const { data: user } = await profile.refetch({ throwOnError: true });
+      // Not profile.refetch(): when that fails, RequireAuth replaces the form.
+      const { data: user } = await apiClient.get<UserProfile>(
+        apiPaths.currentUser,
+      );
       if (
         generation !== verificationGeneration.current ||
         emailRef.current !== email
       )
         return;
       const verified = Boolean(
-        user?.outlookEmailVerified &&
-        user.outlookEmail?.toLowerCase() === email,
+        user.outlookEmailVerified && user.outlookEmail?.toLowerCase() === email,
       );
-      setEmailVerified(verified);
+      queryClient.setQueryData(queryKeys.currentUser, user);
+      if (verified) {
+        setFieldErrors((current) => ({ ...current, binusEmail: undefined }));
+        clearErrors();
+      }
       setVerificationNotice({
         type: verified ? "success" : "info",
         message: verified
@@ -558,7 +736,7 @@ export default function RegisterPage({
       )
         setVerificationNotice({
           type: "error",
-          message: parseApiError(error).message,
+          ...describeFailure(error, "check your email status"),
         });
     } finally {
       if (generation === verificationGeneration.current)
@@ -570,29 +748,39 @@ export default function RegisterPage({
     value: UserType | InstitutionType,
   ) => {
     const changed = Boolean(data[name]) && data[name] !== value;
+    let next: RegistrationData = { ...data, [name]: value };
     if (changed) {
-      emailRef.current = "";
+      const typed = Object.fromEntries(
+        institutionKeys.map((key) => [key, data[key]]),
+      );
+      const hadDetails = Object.values(typed).some(Boolean);
+      if (hadDetails) pathDetails.current[pathKey(data)] = typed;
+      const earlier = pathDetails.current[pathKey(next)];
+      next = {
+        ...next,
+        ...Object.fromEntries(institutionKeys.map((key) => [key, ""])),
+        ...earlier,
+      };
+      emailRef.current = next.binusEmail.trim().toLowerCase();
       resetVerification();
       setPathNotice(
-        "Your institution details were cleared because your registration path changed.",
+        earlier
+          ? "We brought back the institution details you entered for this path."
+          : hadDetails
+            ? "Your institution details were cleared because your registration path changed. Choose the earlier path again to bring them back."
+            : "",
       );
     }
-    setData((current) => {
-      if (!changed) return { ...current, [name]: value };
-      const next = { ...current, [name]: value };
-      institutionKeys.forEach((key) => {
-        next[key] = "";
-      });
-      return next;
-    });
-    setFieldErrors((current) => ({ ...current, [name]: undefined }));
-    setErrors([]);
+    setData(next);
+    setFieldErrors((current) =>
+      changed ? {} : { ...current, [name]: undefined },
+    );
+    clearErrors();
   };
 
   const verificationPanel = () => (
     <div
       className={`rounded-2xl border p-4 md:col-span-2 ${fieldErrors.binusEmail ? "border-red-500 bg-red-50/40" : "border-brand-blue/15 bg-brand-pale/40"}`}
-      aria-live="polite"
     >
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -619,7 +807,9 @@ export default function RegisterPage({
               disabled={!data.binusEmail || sendVerification.isPending}
               onClick={sendVerificationLink}
             >
-              Send verification link
+              {sendVerification.isPending
+                ? "Sending..."
+                : "Send verification link"}
             </Button>
           ) : (
             <div className="mt-4">
@@ -655,20 +845,25 @@ export default function RegisterPage({
           )}
         </>
       )}
-      {verificationNotice && (
-        <p
-          role={verificationNotice.type === "error" ? "alert" : undefined}
-          className={`mt-3 text-xs leading-5 ${
-            verificationNotice.type === "success"
-              ? "text-emerald-700"
-              : verificationNotice.type === "error"
-                ? "text-red-700"
-                : "text-brand-slate"
-          }`}
-        >
-          {verificationNotice.message}
-        </p>
-      )}
+      <div aria-live="polite">
+        {verificationNotice && (
+          <div
+            className={`mt-3 text-xs leading-5 ${
+              verificationNotice.type === "success"
+                ? "text-emerald-700"
+                : verificationNotice.type === "error"
+                  ? "text-red-700"
+                  : "text-brand-slate"
+            }`}
+          >
+            <p>{verificationNotice.message}</p>
+            <FailureLink
+              action={verificationNotice.action}
+              returnTo={formPath}
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 
@@ -680,9 +875,10 @@ export default function RegisterPage({
             label="NIM"
             name="nim"
             inputMode="numeric"
-            pattern="[1-9][0-9]{9}"
+            plainText
             value={data.nim}
             onChange={update}
+            onBlur={tidy}
             error={fieldErrors.nim}
           />
           <Field
@@ -691,7 +887,10 @@ export default function RegisterPage({
             value={data.binusEmail}
             error={fieldErrors.binusEmail}
             onChange={update}
+            onBlur={tidy}
             type="email"
+            autoComplete="email"
+            plainText
             placeholder="name@binus.ac.id"
           />
           {verificationPanel()}
@@ -725,6 +924,7 @@ export default function RegisterPage({
           <Field
             label="University"
             name="university"
+            autoComplete="organization"
             value={data.university}
             error={fieldErrors.university}
             onChange={update}
@@ -732,6 +932,7 @@ export default function RegisterPage({
           <Field
             label="Student ID / NIM"
             name="nim"
+            plainText
             value={data.nim}
             error={fieldErrors.nim}
             onChange={update}
@@ -754,7 +955,10 @@ export default function RegisterPage({
             value={data.binusEmail}
             error={fieldErrors.binusEmail}
             onChange={update}
+            onBlur={tidy}
             type="email"
+            autoComplete="email"
+            plainText
             placeholder="name@binus.ac.id"
           />
           {verificationPanel()}
@@ -806,6 +1010,7 @@ export default function RegisterPage({
             data.userType === "Lecturer" ? data.university : data.institution
           }
           onChange={update}
+          autoComplete="organization"
           placeholder="Enter Independent if needed"
         />
         <Field
@@ -833,39 +1038,36 @@ export default function RegisterPage({
     options: options.data,
     membershipPeriodAvailable: !!membershipPeriod,
     reregister,
-    emailVerified:
-      emailVerified &&
-      profile.data?.outlookEmail?.toLowerCase() ===
-        data.binusEmail.trim().toLowerCase(),
+    emailVerified,
   });
   const validateStep = (index: number) => {
     const result = validateRegistrationStep(data, index, validationContext());
     setFieldErrors(result.fields);
-    setErrors(
-      result.form ? [result.form] : Object.values(result.fields).slice(0, 1),
-    );
+    setErrorAction(undefined);
+    setErrors(result.form ? [result.form] : Object.values(result.fields));
     return !result.form && !Object.keys(result.fields).length;
   };
   const next = () => {
+    setData(normalizeRegistration);
     for (let index = 0; index <= step; index++) {
       if (!validateStep(index)) {
-        setStep(index);
+        goToStep(index);
         return;
       }
     }
-    setErrors([]);
+    clearErrors();
     setFieldErrors({});
-    setStep((current) => Math.min(current + 1, 3));
+    goToStep(Math.min(step + 1, 3));
   };
   const submit = () => {
     for (let index = 0; index < 3; index++) {
       if (!validateStep(index)) {
-        setStep(index);
+        goToStep(index);
         return;
       }
     }
     if (!options.data) return;
-    setErrors([]);
+    clearErrors();
     setFieldErrors({});
     saveProfile.mutate(buildRegistrationPayload(data, options.data), {
       onSuccess: () => {
@@ -874,35 +1076,16 @@ export default function RegisterPage({
         setSubmitted(true);
       },
       onError: (error) => {
-        const parsed = parseApiError(error);
-        const mapped: RegistrationErrors = {};
-        const keys: Record<string, keyof RegistrationData> = {
-          name: "name",
-          phoneNumber: "phone",
-          lineId: "lineId",
-          outlookEmail: "binusEmail",
-          regionId: "region",
-          studyProgramId: "major",
-          graduateBatch: "batch",
-          nim: "nim",
-          department: "department",
-          affiliation: "affiliation",
-          universityId: "university",
-          universityName:
-            data.userType === "Other" ? "institution" : "university",
-          studyProgramName: "major",
-          memberType: "userType",
-          institutionType: "institutionType",
-          membershipPosition: "membershipPosition",
-        };
-        for (const [key, message] of Object.entries(parsed.fieldErrors)) {
-          if (keys[key]) mapped[keys[key]] = message;
-        }
-        setFieldErrors(mapped);
-        const first = Object.keys(mapped)[0] as
+        const failure = describeFailure(
+          error,
+          `submit your ${reregister ? "reregistration" : "registration"}`,
+          data.userType,
+        );
+        setFieldErrors(failure.fields);
+        const first = Object.keys(failure.fields)[0] as
           keyof RegistrationData | undefined;
         if (first)
-          setStep(
+          goToStep(
             ["userType", "institutionType", "membershipPosition"].includes(
               first,
             )
@@ -911,13 +1094,30 @@ export default function RegisterPage({
                 ? 1
                 : 2,
           );
-        setErrors([first ? mapped[first]! : parsed.message]);
+        setErrors([failure.message]);
+        setErrorAction(failure.action);
+        if (failure.action === "dashboard" && draftContext)
+          clearRegistrationDraft(draftContext);
+        // The period closed or changed while the form was open.
+        if (axios.isAxiosError(error) && error.response?.status === 409)
+          void membershipStatus.refetch();
       },
     });
   };
+  // The second half of a double tap on Continue would land on the next step.
+  const ignoreSecondTap = (event: MouseEvent) => {
+    if (event.detail < 2 || Date.now() - movedAt.current > 500) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    if (step < 3) next();
+    else if (!saveProfile.isPending) submit();
+  };
   if (submitted)
     return (
-      <div className="min-h-screen bg-background px-4 py-12">
+      <main className="min-h-screen bg-background px-4 py-12">
         <div className="registration-complete mx-auto max-w-xl rounded-3xl border border-white bg-white p-8 text-center shadow-xl sm:p-12">
           <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-brand-pale text-brand-blue">
             <Send />
@@ -925,7 +1125,11 @@ export default function RegisterPage({
           <p className="section-label mt-6">
             {reregister ? "Reregistration complete" : "Registration complete"}
           </p>
-          <h1 className="mt-3 text-3xl font-bold tracking-tight text-brand-navy">
+          <h1
+            ref={completeHeading}
+            tabIndex={-1}
+            className="mt-3 text-3xl font-bold tracking-tight text-brand-navy outline-none"
+          >
             {reregister ? "Membership renewed." : "Welcome to HIMTI."}
           </h1>
           <p className="mt-4 text-sm leading-6 text-brand-slate">
@@ -945,7 +1149,7 @@ export default function RegisterPage({
             )}
           </Button>
         </div>
-      </div>
+      </main>
     );
 
   return (
@@ -954,7 +1158,7 @@ export default function RegisterPage({
         <div className="mb-5 flex items-center justify-between gap-3">
           <Link
             to="/"
-            className="flex min-w-0 items-center gap-2 rounded-lg text-sm font-bold text-brand-navy focus:outline-none focus:ring-2 focus:ring-ring"
+            className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg text-sm font-bold text-brand-navy focus:outline-none focus:ring-2 focus:ring-ring"
           >
             <span className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-lg bg-brand-navy p-1">
               <img src="/himti-icon.svg" alt="" />
@@ -965,12 +1169,15 @@ export default function RegisterPage({
           </Link>
           <Link
             to={reregister ? "/dashboard" : "/"}
-            className="shrink-0 rounded-lg px-2 py-2 text-xs font-semibold text-brand-blue focus:outline-none focus:ring-2 focus:ring-ring sm:text-sm"
+            className="flex min-h-11 shrink-0 items-center rounded-lg px-2 text-xs font-semibold text-brand-blue focus:outline-none focus:ring-2 focus:ring-ring sm:text-sm"
           >
             {reregister ? "Dashboard" : "Back home"}
           </Link>
         </div>
-        <section className="rounded-2xl border border-white/80 bg-white/95 p-4 shadow-[0_24px_70px_-35px_rgba(0,33,79,0.45)] sm:rounded-3xl sm:p-8">
+        <section
+          ref={card}
+          className="scroll-mt-3 rounded-2xl border border-white/80 bg-white/95 p-4 shadow-[0_24px_70px_-35px_rgba(0,33,79,0.45)] sm:rounded-3xl sm:p-8"
+        >
           <div>
             <p className="section-label">
               {reregister ? "Renew your membership" : "Join the community"}
@@ -985,13 +1192,13 @@ export default function RegisterPage({
                 Review the information prefilled from your current profile.
               </p>
             ) : (
-              <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-brand-slate">
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-brand-slate">
                 <span>Signed in with the wrong account?</span>
                 <button
                   type="button"
                   disabled={switchingAccount}
                   onClick={() => void switchAccount()}
-                  className="inline-flex items-center gap-1.5 rounded font-bold text-brand-blue underline-offset-4 hover:underline focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded font-bold text-brand-blue underline-offset-4 hover:underline focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <LogOut className="size-3.5" aria-hidden="true" />
                   {switchingAccount ? "Switching account..." : "Switch account"}
@@ -1003,12 +1210,13 @@ export default function RegisterPage({
                 {switchAccountError}
               </p>
             )}
-            <p className="mt-4 text-sm font-bold text-brand-blue sm:hidden">
+            <p className="mt-2 text-sm font-bold text-brand-blue sm:hidden">
               Step {step + 1} of 4{" "}
               <span className="text-brand-slate">· {steps[step]}</span>
             </p>
           </div>
           <div
+            role="group"
             className="mt-5"
             aria-label={`Registration progress, step ${step + 1} of 4: ${steps[step]}`}
           >
@@ -1034,12 +1242,13 @@ export default function RegisterPage({
               Step {step + 1} of 4
             </p>
           </div>
-          {pathNotice && (
+          {(pathNotice || unavailableChoices) && (
             <div
               role="status"
               className="mt-6 rounded-xl border border-brand-blue/15 bg-brand-pale px-4 py-3 text-sm font-medium text-brand-navy"
             >
-              {pathNotice}
+              {pathNotice ||
+                `Some earlier choices are no longer available (${unavailableChoices}). Choose again in the institution step.`}
             </div>
           )}
           {errors.length > 0 && (
@@ -1049,278 +1258,316 @@ export default function RegisterPage({
               role="alert"
               className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800"
             >
-              {errors[0]}
+              {errors.length === 1 ? (
+                <p>{errors[0]}</p>
+              ) : (
+                <ul className="list-disc space-y-1 pl-4">
+                  {errors.map((error) => (
+                    <li key={error}>{error}</li>
+                  ))}
+                </ul>
+              )}
+              <FailureLink action={errorAction} returnTo={formPath} />
             </div>
           )}
-          <div className="mt-7">
-            {step === 0 && (
-              <div>
-                <h2 className="text-lg font-bold text-brand-navy">
-                  Choose your path
-                </h2>
-                <p className="mt-1 text-sm text-brand-slate">
-                  This helps us ask only for details that apply to you.
-                </p>
-                {fieldErrors.userType && (
-                  <p id="userType-error" className="mt-2 text-sm text-red-700">
-                    {fieldErrors.userType}
-                  </p>
-                )}
-                <div className="mt-5 grid gap-3 sm:grid-cols-3">
-                  {(["Student", "Lecturer", "Other"] as UserType[]).map(
-                    (value) => (
-                      <Choice
-                        key={value}
-                        label={value}
-                        errorId={
-                          fieldErrors.userType ? "userType-error" : undefined
-                        }
-                        selected={data.userType === value}
-                        onClick={() => changePath("userType", value)}
-                      />
-                    ),
-                  )}
-                </div>
-                {fieldErrors.institutionType && (
-                  <p
-                    id="institutionType-error"
-                    className="mt-2 text-sm text-red-700"
-                  >
-                    {fieldErrors.institutionType}
-                  </p>
-                )}
-                <h2 className="mt-8 text-lg font-bold text-brand-navy">
-                  Your institution
-                </h2>
-                <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                  <Choice
-                    label="BINUS"
-                    errorId={
-                      fieldErrors.institutionType
-                        ? "institutionType-error"
-                        : undefined
-                    }
-                    selected={data.institutionType === "BINUS"}
-                    onClick={() => changePath("institutionType", "BINUS")}
-                  />
-                  <Choice
-                    label="Non-BINUS"
-                    errorId={
-                      fieldErrors.institutionType
-                        ? "institutionType-error"
-                        : undefined
-                    }
-                    selected={data.institutionType === "Non-BINUS"}
-                    onClick={() => changePath("institutionType", "Non-BINUS")}
-                  />
-                </div>
-                <label className="mt-5 block text-sm font-semibold text-brand-ink">
-                  <span>Membership period</span>
-                  <input
-                    value={
-                      membershipStatus.isPending
-                        ? "Loading..."
-                        : (membershipPeriod?.label ?? "No active period")
-                    }
-                    readOnly
-                    aria-describedby="membership-period-help"
-                    className="mt-2 block h-11 w-full rounded-xl border border-brand-blue/15 bg-slate-100 px-3 text-sm font-medium text-brand-slate outline-none sm:max-w-sm"
-                  />
-                </label>
-                <p
-                  id="membership-period-help"
-                  className="mt-2 text-xs leading-5 text-brand-slate"
-                >
-                  Assigned automatically and cannot be changed here.
-                </p>
-                {fieldErrors.membershipPosition && (
-                  <p
-                    id="membershipPosition-error"
-                    className="mt-2 text-sm text-red-700"
-                  >
-                    {fieldErrors.membershipPosition}
-                  </p>
-                )}
-                {reregister && (
-                  <fieldset className="mt-7">
-                    <legend className="text-lg font-bold text-brand-navy">
-                      HIMTI position
-                      <span className="ml-1 text-brand-blue" aria-hidden="true">
-                        *
-                      </span>
-                    </legend>
-                    <p className="mt-1 text-sm leading-6 text-brand-slate">
-                      Choose the position you will hold during this membership
-                      period.
+          {!draftReady && loadFailed && (
+            <div
+              role="alert"
+              className="mt-7 rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-800"
+            >
+              <p>
+                We could not load the form's options. This is not a problem with
+                your account. Check your internet, then try again.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                className="mt-4 min-h-11 w-full bg-white sm:w-auto"
+                onClick={retryLoad}
+              >
+                Try again
+              </Button>
+            </div>
+          )}
+          {!draftReady && !loadFailed && (
+            <p role="status" className="mt-7 text-sm text-brand-slate">
+              Loading the form...
+            </p>
+          )}
+          {draftReady && (
+            <form
+              noValidate
+              onSubmit={handleSubmit}
+              onClickCapture={ignoreSecondTap}
+            >
+              <div className="mt-7">
+                {step === 0 && (
+                  <div>
+                    <StepHeading headingRef={stepHeading}>
+                      <span id="userType-label">Choose your path</span>
+                    </StepHeading>
+                    <p className="mt-1 text-sm text-brand-slate">
+                      This helps us ask only for details that apply to you.
                     </p>
-                    <div className="mt-4 grid gap-3 sm:grid-cols-3">
-                      {membershipPositions.map(({ display }) => (
-                        <Choice
-                          key={display}
-                          label={display}
-                          errorId={
-                            fieldErrors.membershipPosition
-                              ? "membershipPosition-error"
-                              : undefined
-                          }
-                          selected={data.membershipPosition === display}
-                          onClick={() => update("membershipPosition", display)}
-                        />
-                      ))}
-                    </div>
-                  </fieldset>
+                    <ChoiceGroup
+                      id="userType"
+                      error={fieldErrors.userType}
+                      className="sm:grid-cols-3"
+                    >
+                      {(["Student", "Lecturer", "Other"] as UserType[]).map(
+                        (value) => (
+                          <Choice
+                            key={value}
+                            label={value}
+                            invalid={!!fieldErrors.userType}
+                            selected={data.userType === value}
+                            onClick={() => changePath("userType", value)}
+                          />
+                        ),
+                      )}
+                    </ChoiceGroup>
+                    <h2
+                      id="institutionType-label"
+                      className="mt-8 text-lg font-bold text-brand-navy"
+                    >
+                      Your institution
+                    </h2>
+                    <ChoiceGroup
+                      id="institutionType"
+                      error={fieldErrors.institutionType}
+                      className="sm:grid-cols-2"
+                    >
+                      <Choice
+                        label="BINUS"
+                        invalid={!!fieldErrors.institutionType}
+                        selected={data.institutionType === "BINUS"}
+                        onClick={() => changePath("institutionType", "BINUS")}
+                      />
+                      <Choice
+                        label="Non-BINUS"
+                        invalid={!!fieldErrors.institutionType}
+                        selected={data.institutionType === "Non-BINUS"}
+                        onClick={() =>
+                          changePath("institutionType", "Non-BINUS")
+                        }
+                      />
+                    </ChoiceGroup>
+                    <label className="mt-5 block text-sm font-semibold text-brand-ink">
+                      <span>Membership period</span>
+                      <input
+                        value={membershipPeriod?.label ?? "No active period"}
+                        readOnly
+                        aria-describedby="membership-period-help"
+                        className="mt-2 block h-11 w-full rounded-xl border border-brand-blue/15 bg-slate-100 px-3 text-base font-medium sm:text-sm text-brand-slate outline-none sm:max-w-sm"
+                      />
+                    </label>
+                    <p
+                      id="membership-period-help"
+                      className="mt-2 text-xs leading-5 text-brand-slate"
+                    >
+                      {membershipPeriod
+                        ? "Assigned automatically and cannot be changed here."
+                        : "Registration is closed because no membership period is active. Check again later or contact HIMTI."}
+                    </p>
+                    {!membershipPeriod && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="mt-3 min-h-11"
+                        disabled={membershipStatus.isFetching}
+                        onClick={() => void membershipStatus.refetch()}
+                      >
+                        {membershipStatus.isFetching
+                          ? "Checking..."
+                          : "Check again"}
+                      </Button>
+                    )}
+                    {reregister && (
+                      <div className="mt-7">
+                        <h2
+                          id="membershipPosition-label"
+                          className="text-lg font-bold text-brand-navy"
+                        >
+                          HIMTI position
+                          <span
+                            className="ml-1 text-brand-blue"
+                            aria-hidden="true"
+                          >
+                            *
+                          </span>
+                        </h2>
+                        <p className="mt-1 text-sm leading-6 text-brand-slate">
+                          Choose the position you will hold during this
+                          membership period.
+                        </p>
+                        <ChoiceGroup
+                          id="membershipPosition"
+                          error={fieldErrors.membershipPosition}
+                          className="sm:grid-cols-3"
+                        >
+                          {membershipPositions.map(({ display }) => (
+                            <Choice
+                              key={display}
+                              label={display}
+                              invalid={!!fieldErrors.membershipPosition}
+                              selected={data.membershipPosition === display}
+                              onClick={() =>
+                                update("membershipPosition", display)
+                              }
+                            />
+                          ))}
+                        </ChoiceGroup>
+                      </div>
+                    )}
+                  </div>
                 )}
-                {membershipStatus.isError && (
+                {step === 1 && (
+                  <div>
+                    <StepHeading headingRef={stepHeading}>
+                      Personal information
+                    </StepHeading>
+                    <p className="mt-1 text-sm text-brand-slate">
+                      Use details you can access regularly.
+                    </p>
+                    <div className="mt-5 grid gap-4 md:grid-cols-2">
+                      <Field
+                        label="Full name"
+                        name="name"
+                        value={data.name}
+                        error={fieldErrors.name}
+                        onChange={update}
+                        autoComplete="name"
+                      />
+                      <Field
+                        label="WhatsApp number"
+                        name="phone"
+                        value={data.phone}
+                        error={fieldErrors.phone}
+                        onChange={update}
+                        onBlur={tidy}
+                        type="tel"
+                        inputMode="tel"
+                        autoComplete="tel"
+                      />
+                      <Field
+                        label="Google email"
+                        name="personalEmail"
+                        value={data.personalEmail}
+                        error={fieldErrors.personalEmail}
+                        onChange={update}
+                        type="email"
+                        required={false}
+                        readOnly
+                      />
+                      <Field
+                        label="LINE ID (optional)"
+                        name="lineId"
+                        required={false}
+                        plainText
+                        error={fieldErrors.lineId}
+                        value={data.lineId}
+                        onChange={update}
+                      />
+                    </div>
+                  </div>
+                )}
+                {step === 2 && (
+                  <div>
+                    <StepHeading headingRef={stepHeading}>
+                      Institution information
+                    </StepHeading>
+                    <p className="mt-1 text-sm text-brand-slate">
+                      Based on your path: {data.userType},{" "}
+                      {data.institutionType}.
+                    </p>
+                    <div className="mt-5">{institutionFields()}</div>
+                  </div>
+                )}
+                {step === 3 && (
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <StepHeading headingRef={stepHeading}>
+                          Review your registration
+                        </StepHeading>
+                        <p className="mt-1 text-sm text-brand-slate">
+                          Everything look right? You can still edit any section.
+                        </p>
+                      </div>
+                    </div>
+                    <ReviewSection
+                      title="Your path"
+                      items={[
+                        ["User type", data.userType],
+                        ["Institution", data.institutionType],
+                        ...(reregister
+                          ? ([
+                              ["HIMTI position", data.membershipPosition],
+                            ] as Array<[string, string]>)
+                          : []),
+                        [
+                          "Membership period",
+                          membershipPeriod?.label ?? "Unavailable",
+                        ],
+                      ]}
+                      onEdit={() => goToStep(0)}
+                    />
+                    <ReviewSection
+                      title="About you"
+                      items={[
+                        ["Full name", data.name],
+                        ["WhatsApp number", data.phone],
+                        ["Google email", data.personalEmail],
+                        ["LINE ID", data.lineId || "Not provided"],
+                      ]}
+                      onEdit={() => goToStep(1)}
+                    />
+                    <ReviewSection
+                      title="Institution"
+                      items={institutionReviewItems(data, options.data)}
+                      onEdit={() => goToStep(2)}
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="mt-8 flex items-center gap-2 border-t border-brand-blue/10 pt-5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={`min-h-11 px-3 sm:px-5 ${step === 0 ? "invisible" : ""}`}
+                  onClick={() => {
+                    clearErrors();
+                    goToStep(step - 1);
+                  }}
+                >
+                  <ArrowLeft className="mr-1 size-4 sm:mr-2" /> Back
+                </Button>
+                {step < 3 ? (
                   <Button
-                    type="button"
-                    variant="outline"
-                    className="mt-3"
-                    onClick={() => void membershipStatus.refetch()}
+                    key="continue"
+                    type="submit"
+                    className="min-h-11 flex-1 sm:ml-auto sm:flex-none"
                   >
-                    Retry membership period
+                    Continue <ArrowRight className="ml-2 size-4" />
+                  </Button>
+                ) : (
+                  <Button
+                    key="submit"
+                    type="submit"
+                    className="min-h-11 flex-1 sm:ml-auto sm:flex-none"
+                    disabled={saveProfile.isPending}
+                  >
+                    {saveProfile.isPending
+                      ? "Saving..."
+                      : reregister
+                        ? "Submit reregistration"
+                        : "Submit registration"}{" "}
+                    <Send className="ml-2 size-4" />
                   </Button>
                 )}
               </div>
-            )}
-            {step === 1 && (
-              <div>
-                <h2 className="text-lg font-bold text-brand-navy">
-                  Personal information
-                </h2>
-                <p className="mt-1 text-sm text-brand-slate">
-                  Use details you can access regularly.
-                </p>
-                <div className="mt-5 grid gap-4 md:grid-cols-2">
-                  <Field
-                    label="Full name"
-                    name="name"
-                    value={data.name}
-                    error={fieldErrors.name}
-                    onChange={update}
-                  />
-                  <Field
-                    label="WhatsApp number"
-                    name="phone"
-                    value={data.phone}
-                    error={fieldErrors.phone}
-                    onChange={update}
-                    type="tel"
-                    inputMode="numeric"
-                    pattern="[0-9]+"
-                  />
-                  <Field
-                    label="Google email"
-                    name="personalEmail"
-                    value={data.personalEmail}
-                    error={fieldErrors.personalEmail}
-                    onChange={update}
-                    type="email"
-                    readOnly
-                  />
-                  <Field
-                    label="LINE ID"
-                    name="lineId"
-                    error={fieldErrors.lineId}
-                    value={data.lineId}
-                    onChange={update}
-                  />
-                </div>
-              </div>
-            )}
-            {step === 2 && (
-              <div>
-                <h2 className="text-lg font-bold text-brand-navy">
-                  Institution information
-                </h2>
-                <p className="mt-1 text-sm text-brand-slate">
-                  Based on your path: {data.userType}, {data.institutionType}.
-                </p>
-                <div className="mt-5">{institutionFields()}</div>
-              </div>
-            )}
-            {step === 3 && (
-              <div>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="text-lg font-bold text-brand-navy">
-                      Review your registration
-                    </h2>
-                    <p className="mt-1 text-sm text-brand-slate">
-                      Everything look right? You can still edit any section.
-                    </p>
-                  </div>
-                </div>
-                <ReviewSection
-                  title="Your path"
-                  items={[
-                    ["User type", data.userType],
-                    ["Institution", data.institutionType],
-                    ...(reregister
-                      ? ([["HIMTI position", data.membershipPosition]] as Array<
-                          [string, string]
-                        >)
-                      : []),
-                    [
-                      "Membership period",
-                      membershipPeriod?.label ?? "Unavailable",
-                    ],
-                  ]}
-                  onEdit={() => setStep(0)}
-                />
-                <ReviewSection
-                  title="About you"
-                  items={[
-                    ["Full name", data.name],
-                    ["Phone", data.phone],
-                    ["Google email", data.personalEmail],
-                    ["LINE ID", data.lineId || "Not provided"],
-                  ]}
-                  onEdit={() => setStep(1)}
-                />
-                <ReviewSection
-                  title="Institution"
-                  items={institutionReviewItems(data, options.data)}
-                  onEdit={() => setStep(2)}
-                />
-              </div>
-            )}
-          </div>
-          <div className="mt-8 flex items-center gap-2 border-t border-brand-blue/10 pt-5">
-            <Button
-              type="button"
-              variant="outline"
-              className={`min-h-11 px-3 sm:px-5 ${step === 0 ? "invisible" : ""}`}
-              onClick={() => {
-                setErrors([]);
-                setStep((current) => current - 1);
-              }}
-            >
-              <ArrowLeft className="mr-1 size-4 sm:mr-2" /> Back
-            </Button>
-            {step < 3 ? (
-              <Button
-                type="button"
-                className="min-h-11 flex-1 sm:ml-auto sm:flex-none"
-                onClick={next}
-              >
-                Continue <ArrowRight className="ml-2 size-4" />
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                className="min-h-11 flex-1 sm:ml-auto sm:flex-none"
-                onClick={submit}
-                disabled={saveProfile.isPending}
-              >
-                {saveProfile.isPending
-                  ? "Saving..."
-                  : reregister
-                    ? "Submit reregistration"
-                    : "Submit registration"}{" "}
-                <Send className="ml-2 size-4" />
-              </Button>
-            )}
-          </div>
+            </form>
+          )}
         </section>
       </div>
     </main>
@@ -1395,16 +1642,19 @@ function ReviewSection({
         <button
           type="button"
           onClick={onEdit}
-          className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold text-brand-blue focus:outline-none focus:ring-2 focus:ring-ring"
+          aria-label={`Edit ${title.toLowerCase()}`}
+          className="-my-2 -mr-2 flex min-h-11 items-center gap-1 rounded-lg px-3 text-xs font-bold text-brand-blue focus:outline-none focus:ring-2 focus:ring-ring"
         >
           <Pencil className="size-3" /> Edit
         </button>
       </div>
       <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
         {items.map(([label, value]) => (
-          <div key={label}>
+          <div key={label} className="min-w-0">
             <dt className="text-xs text-brand-slate">{label}</dt>
-            <dd className="font-semibold text-brand-ink">{value}</dd>
+            <dd className="break-words font-semibold text-brand-ink">
+              {value}
+            </dd>
           </div>
         ))}
       </dl>

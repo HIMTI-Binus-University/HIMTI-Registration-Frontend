@@ -1,6 +1,7 @@
 import type { RegistrationData } from "@/pages/register/payload";
 
 const DRAFT_VERSION = 2;
+const DRAFT_PREFIX = "himti:registration-draft:";
 export const REGISTRATION_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
 const registrationDataKeys: Array<keyof RegistrationData> = [
@@ -46,7 +47,7 @@ export const registrationDraftKey = ({
   membershipPeriodId,
 }: RegistrationDraftContext) =>
   [
-    "himti:registration-draft:v2",
+    `${DRAFT_PREFIX}v2`,
     encodeURIComponent(userId),
     mode,
     encodeURIComponent(membershipPeriodId ?? "none"),
@@ -63,6 +64,16 @@ const isRegistrationData = (value: unknown): value is RegistrationData => {
   );
 };
 
+// Browsers can refuse storage (private mode, blocked site data, no space left).
+// The form must keep working without a draft, so no function here throws.
+const browserStorage = () => {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+};
+
 const matchesContext = (
   stored: RegistrationDraftContext,
   expected: RegistrationDraftContext,
@@ -73,9 +84,10 @@ const matchesContext = (
 
 export const readRegistrationDraft = (
   context: RegistrationDraftContext,
-  storage: Storage = window.localStorage,
+  storage: Storage | null = browserStorage(),
   now = Date.now(),
 ): RegistrationDraft | null => {
+  if (!storage) return null;
   const key = registrationDraftKey(context);
   const serialized = storage.getItem(key);
   if (!serialized) return null;
@@ -116,7 +128,7 @@ export const readRegistrationDraft = (
 export const writeRegistrationDraft = (
   context: RegistrationDraftContext,
   draft: RegistrationDraft,
-  storage: Storage = window.localStorage,
+  storage: Storage | null = browserStorage(),
   now = Date.now(),
 ) => {
   const stored: StoredRegistrationDraft = {
@@ -127,10 +139,52 @@ export const writeRegistrationDraft = (
     data: draft.data,
     verificationSentFor: draft.verificationSentFor,
   };
-  storage.setItem(registrationDraftKey(context), JSON.stringify(stored));
+  try {
+    storage?.setItem(registrationDraftKey(context), JSON.stringify(stored));
+  } catch {
+    // Without space for a draft the answers still live in the open form.
+  }
 };
 
 export const clearRegistrationDraft = (
   context: RegistrationDraftContext,
-  storage: Storage = window.localStorage,
-) => storage.removeItem(registrationDraftKey(context));
+  storage: Storage | null = browserStorage(),
+) => storage?.removeItem(registrationDraftKey(context));
+
+const draftKeys = (storage: Storage) =>
+  Array.from({ length: storage.length }, (_, index) =>
+    storage.key(index),
+  ).filter((key): key is string => !!key?.startsWith(DRAFT_PREFIX));
+
+/** Removes every saved draft on this device, except those of `keepUserId`. */
+export const clearRegistrationDrafts = (
+  keepUserId?: string,
+  storage: Storage | null = browserStorage(),
+) => {
+  if (!storage) return;
+  const kept =
+    keepUserId && `${DRAFT_PREFIX}v2:${encodeURIComponent(keepUserId)}:`;
+  for (const key of draftKeys(storage))
+    if (!kept || !key.startsWith(kept)) storage.removeItem(key);
+};
+
+/** Whether a re-registration on this device is still waiting for its email link. */
+export const isReregistrationAwaitingEmail = (
+  storage: Storage | null = browserStorage(),
+  now = Date.now(),
+) =>
+  !!storage &&
+  draftKeys(storage).some((key) => {
+    try {
+      const draft = JSON.parse(
+        storage.getItem(key)!,
+      ) as StoredRegistrationDraft;
+      return (
+        draft.context.mode === "reregister" &&
+        !!draft.verificationSentFor &&
+        draft.expiresAt > now
+      );
+    } catch {
+      return false;
+    }
+  });

@@ -281,17 +281,24 @@ test("renders the HIMTI landing page", () => {
   expect(screen.getByText("Welcoming Party")).toBeInTheDocument();
 });
 
-test("sends incomplete authenticated users from the homepage to registration", () => {
+test("keeps the homepage reachable before registration is finished", async () => {
+  const user = userEvent.setup();
   renderApp(
-    <MemoryRouter initialEntries={["/"]}>
+    <MemoryRouter initialEntries={["/register"]}>
       <App />
     </MemoryRouter>,
   );
 
+  await user.click(screen.getByRole("link", { name: "Back home" }));
   expect(
-    screen.getByRole("heading", { name: /tell us about yourself/i }),
+    screen.getByRole("heading", { name: /join once/i }),
   ).toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: /join once/i })).toBeNull();
+
+  await user.click(screen.getAllByRole("link", { name: /join himti/i })[0]);
+  await user.click(screen.getByRole("link", { name: /himti registration/i }));
+  expect(
+    screen.getByRole("heading", { name: /join once/i }),
+  ).toBeInTheDocument();
 });
 
 test("renders the registration wizard and advances through the first step", async () => {
@@ -685,13 +692,16 @@ test("restores, changes, and submits the reregistration position", async () => {
   expect(screen.getByLabelText(/full name/i)).toHaveValue("HIMTI Member");
   await user.click(screen.getByRole("button", { name: /continue/i }));
   expect(screen.getByText("Verified")).toBeInTheDocument();
-  expect(screen.getByLabelText(/binusian batch/i)).toHaveValue("28");
   expect(
     screen.queryByRole("button", { name: /send verification/i }),
   ).toBeNull();
   await user.click(screen.getByRole("button", { name: /continue/i }));
   expect(screen.getByText("HIMTI position")).toBeInTheDocument();
   expect(screen.getByText("Officer")).toBeInTheDocument();
+  // The batch has no field of its own: it is read from the NIM, not the draft.
+  expect(screen.getByText("BINUSian batch").nextSibling).toHaveTextContent(
+    "26",
+  );
   await user.click(
     screen.getByRole("button", { name: /submit reregistration/i }),
   );
@@ -709,7 +719,7 @@ test("restores, changes, and submits the reregistration position", async () => {
       outlookEmail: "member@binus.ac.id",
       studyProgramId: "cs-id",
       nim: "2600000000",
-      graduateBatch: "28",
+      graduateBatch: "26",
     },
     expect.any(Object),
   );
@@ -779,7 +789,7 @@ test("switches accounts from initial registration", async () => {
   await user.click(screen.getByRole("button", { name: /switch account/i }));
 
   await waitFor(() => expect(signOut).toHaveBeenCalledOnce());
-  expect(screen.getByText("Continue with Google")).toBeInTheDocument();
+  expect(await screen.findByText("Continue with Google")).toBeInTheDocument();
 });
 
 test("keeps registration open when switching accounts fails", async () => {
@@ -850,7 +860,8 @@ test("incomplete users can edit event registration institution fields", () => {
     "aria-pressed",
     "true",
   );
-  expect(screen.getByLabelText("University")).toBeInTheDocument();
+  // BINUS is the only university on this path, so it is not asked.
+  expect(screen.queryByLabelText("University")).toBeNull();
   expect(screen.getByLabelText("Study program")).toBeInTheDocument();
   expect(screen.getByLabelText("Region")).toBeInTheDocument();
   expect(screen.getByLabelText("NIM")).toBeInTheDocument();
@@ -999,9 +1010,43 @@ test("verifies an Outlook token once and shows success", async () => {
     params: { token: "success-token" },
   });
   expect(
-    await screen.findByRole("link", { name: /return to registration/i }),
-  ).toHaveAttribute("href", "/reregister");
+    await screen.findByRole("link", { name: /return to profile/i }),
+  ).toHaveAttribute("href", "/profile/edit");
 });
+
+test.each(["reregister-token", "reregister-expired-token"])(
+  "returns %s to the re-registration that asked for it",
+  async (token) => {
+    if (token.includes("expired"))
+      vi.mocked(apiClient.get).mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 400 },
+      });
+    writeRegistrationDraft(
+      {
+        userId: profile.id,
+        mode: "reregister",
+        membershipPeriodId: "period-2",
+      },
+      {
+        step: 2,
+        data: {} as never,
+        verificationSentFor: "member@binus.ac.id",
+      },
+    );
+    renderApp(
+      <MemoryRouter
+        initialEntries={[`/verify-outlook?token=${token}&flow=reregister`]}
+      >
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByRole("link", { name: "Return to reregistration" }),
+    ).toHaveAttribute("href", "/reregister");
+  },
+);
 
 test("defaults unknown verification flows to initial registration", async () => {
   vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { msg: "success" } });
@@ -1029,12 +1074,17 @@ test("shows an invalid state for a rejected Outlook token", async () => {
   });
 
   renderApp(
-    <MemoryRouter initialEntries={["/verify-outlook?token=invalid-token"]}>
+    <MemoryRouter
+      initialEntries={["/verify-outlook?token=invalid-token&flow=reregister"]}
+    >
       <App />
     </MemoryRouter>,
   );
 
   expect(await screen.findByText(/link unavailable/i)).toBeInTheDocument();
+  expect(
+    screen.getByRole("link", { name: /return to profile/i }),
+  ).toHaveAttribute("href", "/profile/edit");
 });
 
 test("shows a retry option for a temporary verification failure", async () => {
@@ -1054,16 +1104,9 @@ test("shows a retry option for a temporary verification failure", async () => {
 
 test("restores a registration draft and reports an unverified BINUS email", async () => {
   const user = userEvent.setup();
-  const refetch = vi.fn().mockResolvedValue({
+  vi.mocked(apiClient.get).mockResolvedValue({
     data: { ...profile, outlookEmailVerified: false },
   });
-  vi.mocked(useCurrentUser).mockReturnValue({
-    data: profile,
-    isPending: false,
-    isError: false,
-    isSuccess: true,
-    refetch,
-  } as never);
   writeRegistrationDraft(
     {
       userId: profile.id,
@@ -1108,7 +1151,7 @@ test("restores a registration draft and reports an unverified BINUS email", asyn
   expect(
     await screen.findByText(/has not been verified yet/i),
   ).toBeInTheDocument();
-  expect(refetch).toHaveBeenCalledTimes(1);
+  expect(apiClient.get).toHaveBeenCalledWith("/api/user/me");
 });
 
 test("returns a restored review draft to its first invalid step", async () => {
@@ -1146,12 +1189,12 @@ test("returns a restored review draft to its first invalid step", async () => {
     await screen.findByRole("heading", { name: "Personal information" }),
   ).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: /continue/i }));
-  expect(screen.getByLabelText(/phone number/i)).toHaveAttribute(
+  expect(screen.getByLabelText(/whatsapp number/i)).toHaveAttribute(
     "aria-invalid",
     "true",
   );
   expect(document.getElementById("phone-error")).toHaveTextContent(
-    "Phone number is required",
+    "WhatsApp number is required",
   );
   expect(
     screen.queryByRole("button", { name: /submit registration/i }),
@@ -1171,7 +1214,7 @@ test("shows BINUS verification and clears institution details when the path chan
   await user.click(screen.getByRole("button", { name: /continue/i }));
   await user.clear(screen.getByLabelText(/full name/i));
   await user.type(screen.getByLabelText(/full name/i), "HIMTI Member");
-  await user.type(screen.getByLabelText(/phone number/i), "08123456789");
+  await user.type(screen.getByLabelText(/whatsapp number/i), "08123456789");
   expect(screen.getByLabelText(/google email/i)).toHaveAttribute("readonly");
   await user.type(screen.getByLabelText(/line id/i), "himti-member");
   await user.click(screen.getByRole("button", { name: /continue/i }));
@@ -1189,4 +1232,11 @@ test("shows BINUS verification and clears institution details when the path chan
   expect(
     screen.getByText(/institution details were cleared/i),
   ).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: /back/i }));
+  await user.click(screen.getByRole("button", { name: "Student" }));
+  expect(screen.getByText(/we brought back/i)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /continue/i }));
+  await user.click(screen.getByRole("button", { name: /continue/i }));
+  expect(screen.getByLabelText(/^nim/i)).toHaveValue("2600000000");
 });

@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { gsap, useGSAP } from "@/lib/motion";
 import apiClient from "@/config/api-client";
 import { apiPaths } from "@/constants/api";
+import { isReregistrationAwaitingEmail } from "@/pages/register/draft";
+import { describeFailure } from "@/pages/register/failure";
 
 type VerificationStatus = "loading" | "success" | "invalid" | "error";
 
@@ -28,11 +30,21 @@ const verifyToken = (token: string) => {
   return request;
 };
 
+// The backend uses the "reregister" flow for every finished member, so a link
+// sent from the profile page has it too. Only a re-registration on this device
+// that is still waiting for its link goes back to /reregister.
+const returnDestination = (flow: string | null) =>
+  flow !== "reregister"
+    ? { path: "/register", label: "Return to registration" }
+    : isReregistrationAwaitingEmail()
+      ? { path: "/reregister", label: "Return to reregistration" }
+      : { path: "/profile/edit", label: "Return to profile" };
+
 export default function VerifyOutlookPage() {
   const [params] = useSearchParams();
   const token = params.get("token");
-  const returnPath =
-    params.get("flow") === "reregister" ? "/reregister" : "/register";
+  const [destination] = useState(() => returnDestination(params.get("flow")));
+  const [failure, setFailure] = useState("");
   const [status, setStatus] = useState<VerificationStatus>(
     token ? "loading" : "invalid",
   );
@@ -61,6 +73,7 @@ export default function VerifyOutlookPage() {
     verifyToken(token)
       .then(() => setStatus("success"))
       .catch((error: unknown) => {
+        setFailure(describeFailure(error, "verify your email").message);
         setStatus(
           axios.isAxiosError(error) && error.response?.status === 400
             ? "invalid"
@@ -69,81 +82,84 @@ export default function VerifyOutlookPage() {
       });
   }, [attempt, token]);
 
-  if (status === "loading")
-    return (
-      <AuthLayout>
-        <section className="p-6 text-center sm:p-9" aria-live="polite">
-          <LoaderCircle
-            ref={spinnerRef}
-            className="mx-auto size-8 text-brand-blue"
-          />
-          <h1 className="mt-5 text-2xl font-bold text-brand-navy">
-            Confirming your email
-          </h1>
-          <p className="mt-3 text-sm text-brand-slate">
-            Please wait while we check your verification link.
-          </p>
-        </section>
-      </AuthLayout>
-    );
-  if (status === "invalid")
-    return (
-      <AuthLayout>
-        <section className="p-6 text-center sm:p-9">
-          <CircleX className="mx-auto size-12 text-red-500" />
-          <h1 className="mt-5 text-2xl font-bold text-brand-navy">
-            Link unavailable
-          </h1>
-          <p className="mt-3 text-sm leading-6 text-brand-slate">
-            This verification link is invalid or has expired. Return to
-            registration and request a new link.
-          </p>
-          <Button asChild className="mt-7">
-            <Link to={returnPath}>Return to registration</Link>
-          </Button>
-        </section>
-      </AuthLayout>
-    );
-  if (status === "error")
-    return (
-      <AuthLayout>
-        <section className="p-6 text-center sm:p-9">
-          <CircleX className="mx-auto size-12 text-red-500" />
-          <h1 className="mt-5 text-2xl font-bold text-brand-navy">
-            Verification unavailable
-          </h1>
-          <p className="mt-3 text-sm leading-6 text-brand-slate">
-            We could not verify your email right now. Check your connection and
-            try again.
-          </p>
-          <Button
-            type="button"
-            className="mt-7"
-            onClick={() => {
-              setStatus("loading");
-              setAttempt((current) => current + 1);
-            }}
-          >
-            Try again
-          </Button>
-        </section>
-      </AuthLayout>
-    );
-
+  // One live section for every state, so the result is read out when it arrives.
   return (
     <AuthLayout>
-      <section className="p-6 text-center sm:p-9">
-        <CircleCheck className="mx-auto size-12 text-brand-blue" />
-        <h1 className="mt-5 text-2xl font-bold text-brand-navy">
-          Email confirmed
-        </h1>
-        <p className="mt-3 text-sm leading-6 text-brand-slate">
-          Your BINUS email has been verified. You may return to the registration
-          application.
-        </p>
-        <Button asChild className="mt-7">
-          <Link to={returnPath}>Return to registration</Link>
-        </Button>
+      <section className="p-6 text-center sm:p-9" aria-live="polite">
+        {status === "loading" && (
+          <>
+            <LoaderCircle
+              ref={spinnerRef}
+              aria-hidden="true"
+              className="mx-auto size-8 text-brand-blue"
+            />
+            <h1 className="mt-5 text-2xl font-bold text-brand-navy">
+              Confirming your email
+            </h1>
+            <p className="mt-3 text-sm text-brand-slate">
+              Please wait while we check your verification link.
+            </p>
+          </>
+        )}
+        {status === "success" && (
+          <>
+            <CircleCheck
+              aria-hidden="true"
+              className="mx-auto size-12 text-brand-blue"
+            />
+            <h1 className="mt-5 text-2xl font-bold text-brand-navy">
+              Email confirmed
+            </h1>
+            <p className="mt-3 text-sm leading-6 text-brand-slate">
+              Your BINUS email has been verified. If you started on another
+              device, go back to it and check the verification status there.
+            </p>
+            <Button asChild className="mt-7 min-h-11">
+              <Link to={destination.path}>{destination.label}</Link>
+            </Button>
+          </>
+        )}
+        {status === "invalid" && (
+          <>
+            <CircleX
+              aria-hidden="true"
+              className="mx-auto size-12 text-red-500"
+            />
+            <h1 className="mt-5 text-2xl font-bold text-brand-navy">
+              Link unavailable
+            </h1>
+            <p className="mt-3 text-sm leading-6 text-brand-slate">
+              This link has expired, was already used, or was replaced by a
+              newer one. Go back and check the verification status. If your
+              email is not verified yet, send a new link.
+            </p>
+            <Button asChild className="mt-7 min-h-11">
+              <Link to={destination.path}>{destination.label}</Link>
+            </Button>
+          </>
+        )}
+        {status === "error" && (
+          <>
+            <CircleX
+              aria-hidden="true"
+              className="mx-auto size-12 text-red-500"
+            />
+            <h1 className="mt-5 text-2xl font-bold text-brand-navy">
+              Verification unavailable
+            </h1>
+            <p className="mt-3 text-sm leading-6 text-brand-slate">{failure}</p>
+            <Button
+              type="button"
+              className="mt-7 min-h-11"
+              onClick={() => {
+                setStatus("loading");
+                setAttempt((current) => current + 1);
+              }}
+            >
+              Try again
+            </Button>
+          </>
+        )}
       </section>
     </AuthLayout>
   );
