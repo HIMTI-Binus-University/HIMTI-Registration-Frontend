@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { signInWithGoogle } from "@/api/auth";
-import { getReturnPath } from "@/utils/return-path";
+import { AuthError, AuthHomeLink } from "@/components/layout/auth-layout-parts";
+import { AuthLayout } from "@/components/layout/auth-layout";
 import { Button } from "@/components/ui/button";
+import { getReturnPath } from "@/utils/return-path";
 
 export default function AuthErrorPage() {
   const [pending, setPending] = useState(false);
@@ -18,26 +19,28 @@ export default function AuthErrorPage() {
     }
   };
   return (
-    <main className="grid min-h-dvh place-items-center bg-slate-50 p-6">
-      <section className="w-full max-w-lg space-y-6 rounded-xl bg-white p-8 text-slate-900">
-        <p className="font-semibold">HIMTI Registration</p>
-        <h1 className="text-3xl font-bold">Sign-in could not be completed</h1>
-        <p>
+    <AuthLayout>
+      <section className="p-5 text-center sm:p-8">
+        <h1 className="text-balance text-3xl font-bold tracking-[-0.04em] text-brand-navy">
+          Sign-in could not be completed
+        </h1>
+        <p className="mt-3 text-sm leading-6 text-brand-slate">
           Please start again. Your sign-in attempt may have expired or been
           replaced by another attempt.
         </p>
+        <Button
+          type="button"
+          className="mt-8 h-12 w-full"
+          disabled={pending}
+          onClick={() => void retry()}
+        >
+          {pending ? "Signing in..." : "Try again"}
+        </Button>
         {failed && (
-          <p role="alert">Could not start sign-in. Please try again.</p>
+          <AuthError>Could not start sign-in. Please try again.</AuthError>
         )}
-        <div className="flex flex-wrap gap-3">
-          <Button disabled={pending} onClick={() => void retry()}>
-            {pending ? "Signing in..." : "Try again"}
-          </Button>
-          <Button asChild variant="outline">
-            <Link to="/">Go home</Link>
-          </Button>
-        </div>
+        <AuthHomeLink />
       </section>
-    </main>
+    </AuthLayout>
   );
 }

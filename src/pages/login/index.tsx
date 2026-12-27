@@ -1,9 +1,10 @@
+import axios from "axios";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import apiClient from "@/config/api-client";
-import { ArrowLeft } from "lucide-react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { AuthLayout } from "@/components/layout/auth-layout";
+import { AuthError, AuthHomeLink } from "@/components/layout/auth-layout-parts";
 import { Button } from "@/components/ui/button";
 import { signInWithGoogle } from "@/api/auth";
 import { parseApiError } from "@/api/api-error";
@@ -82,13 +83,16 @@ export default function LoginPage() {
       await signInWithGoogle(returnTo);
     } catch (error) {
       const parsed = parseApiError(error);
+      const serverFailed =
+        axios.isAxiosError(error) && (error.response?.status ?? 0) >= 500;
       const message =
         error instanceof Error &&
         !("response" in error) &&
         error.message !== "Network Error"
           ? error.message
-          : parsed.code ||
-              parsed.message !== "Something went wrong. Please try again."
+          : !serverFailed &&
+              (parsed.code ||
+                parsed.message !== "Something went wrong. Please try again.")
             ? parsed.message
             : "Could not connect to Google sign-in. Please try again.";
       setGoogleError(message);
@@ -115,14 +119,7 @@ export default function LoginPage() {
           <GoogleMark />{" "}
           {googleLoading ? "Signing in..." : "Continue with Google"}
         </Button>
-        {googleError && (
-          <p
-            role="alert"
-            className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
-          >
-            {googleError}
-          </p>
-        )}
+        {googleError && <AuthError>{googleError}</AuthError>}
         {devLoginEnabled && (
           <Button
             type="button"
@@ -134,20 +131,13 @@ export default function LoginPage() {
           </Button>
         )}
         {devError && (
-          <p role="alert" className="mt-3 text-sm text-red-700">
-            Development sign-in failed. Please try again.
-          </p>
+          <AuthError>Development sign-in failed. Please try again.</AuthError>
         )}
         <p className="mt-5 text-center text-xs leading-5 text-brand-slate">
           By continuing, you agree to provide the information required for HIMTI
           membership.
         </p>
-        <Link
-          className="mt-7 flex min-h-11 items-center justify-center gap-2 rounded-lg text-sm font-semibold text-brand-blue focus:outline-none focus:ring-2 focus:ring-ring"
-          to="/"
-        >
-          <ArrowLeft className="size-4" /> Back to home
-        </Link>
+        <AuthHomeLink />
       </section>
     </AuthLayout>
   );

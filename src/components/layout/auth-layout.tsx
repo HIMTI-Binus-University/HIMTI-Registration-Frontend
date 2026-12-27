@@ -14,7 +14,8 @@ export function AuthLayout({ children }: { children: ReactNode }) {
       if (!items?.length) return;
       gsap.from(items, {
         y: reduce ? 0 : 14,
-        autoAlpha: 0,
+        // Not autoAlpha: hiding the card would keep error messages from screen readers.
+        opacity: 0,
         duration: reduce ? 0.16 : 0.34,
         stagger: reduce ? 0 : 0.05,
         ease: motionEase,

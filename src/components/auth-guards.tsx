@@ -12,6 +12,7 @@ import {
   storeReturnPath,
 } from "@/utils/return-path";
 import { AppLoading } from "@/components/app-motion";
+import { AuthLayout } from "@/components/layout/auth-layout";
 
 export function AccountLoading() {
   return <AppLoading label="Checking your account..." />;
@@ -19,16 +20,19 @@ export function AccountLoading() {
 
 export function AccountLoadError({ retry }: { retry: () => void }) {
   return (
-    <div className="grid min-h-screen place-items-center px-4 text-center">
-      <div>
-        <p className="text-sm text-red-700">
-          Your account could not be loaded.
+    <AuthLayout>
+      <section role="alert" className="p-6 text-center sm:p-9">
+        <h1 className="text-xl font-bold text-brand-navy">
+          Your account could not be loaded
+        </h1>
+        <p className="mt-2 text-sm leading-6 text-brand-slate">
+          Please try again. If it keeps failing, check your connection.
         </p>
-        <Button className="mt-4" variant="outline" onClick={retry}>
+        <Button className="mt-5" variant="outline" onClick={retry}>
           Try again
         </Button>
-      </div>
-    </div>
+      </section>
+    </AuthLayout>
   );
 }
 
@@ -50,7 +54,9 @@ export function RequireAuth({ children }: { children: ReactNode }) {
         />
       );
     }
-    return <AccountLoadError retry={() => void query.refetch()} />;
+    // A failed background refresh must not throw away a page (and its form) that already loaded.
+    if (!query.data)
+      return <AccountLoadError retry={() => void query.refetch()} />;
   }
   return children;
 }
@@ -62,7 +68,7 @@ export function RequireCompletedRegistration({
 }) {
   const query = useCurrentUser();
   if (query.isPending) return <AccountLoading />;
-  if (query.isError)
+  if (query.isError && !query.data)
     return <AccountLoadError retry={() => void query.refetch()} />;
   return query.data.registrationCompleted ? (
     children
@@ -80,7 +86,7 @@ export function RequireIncompleteRegistration({
   const location = useLocation();
   const [startedIncomplete, setStartedIncomplete] = useState(false);
   if (query.isPending) return <AccountLoading />;
-  if (query.isError)
+  if (query.isError && !query.data)
     return <AccountLoadError retry={() => void query.refetch()} />;
   if (!query.data.registrationCompleted && !startedIncomplete)
     setStartedIncomplete(true);
