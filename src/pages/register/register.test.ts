@@ -4,6 +4,7 @@ import {
   type RegistrationData,
 } from "@/pages/register/payload";
 import type { UserRegistrationOptions } from "@/api/users/queries";
+import { normalizePhone } from "./normalize";
 import { validateRegistrationStep } from "./validation";
 
 const options: UserRegistrationOptions = {
@@ -129,6 +130,51 @@ describe("registration payloads", () => {
   });
 });
 
+describe("phone numbers", () => {
+  test.each([
+    ["+62 812-0000-0001", "081200000001"],
+    ["62812.0000.0001", "081200000001"],
+    ["+62 (0)812 0000 0001", "081200000001"],
+    ["(0812) 0000\u20110001", "081200000001"],
+    ["\u202a+62\u00a0812\u20130000\u20130001\u202c", "081200000001"],
+    ["081200000001", "081200000001"],
+    ["+65 8123 4567", "+6581234567"],
+    ["0812 abc", "0812abc"],
+  ])("reads %s as %s", (typed, expected) => {
+    expect(normalizePhone(typed)).toBe(expected);
+  });
+
+  test("sends the cleaned number", () => {
+    expect(
+      buildRegistrationPayload(
+        { ...base, phone: "+62 812-0000-0001", nim: "2600 000 000" },
+        options,
+      ),
+    ).toMatchObject({
+      phoneNumber: "081200000001",
+      nim: "2600000000",
+      graduateBatch: "26",
+    });
+  });
+
+  test.each([
+    ["", /required/],
+    ["+65 8123 4567", /without the \+/],
+    ["0812 abc", /digits only/],
+    ["000", /full WhatsApp number/],
+    ["0".repeat(20) + "1", /21 digits/],
+  ])("explains why %j cannot be used", (phone, reason) => {
+    expect(
+      validateRegistrationStep({ ...base, phone }, 1, {
+        options,
+        membershipPeriodAvailable: true,
+        reregister: false,
+        emailVerified: true,
+      }).fields.phone,
+    ).toMatch(reason);
+  });
+});
+
 describe("registration validation", () => {
   const context = {
     options,
@@ -165,7 +211,7 @@ describe("registration validation", () => {
         1,
         context,
       ).fields.phone,
-    ).toBeTruthy();
+    ).toBeUndefined();
     expect(
       validateRegistrationStep(base, 1, context).fields.phone,
     ).toBeUndefined();

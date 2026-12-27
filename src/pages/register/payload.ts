@@ -1,4 +1,5 @@
 import type { UserRegistrationOptions } from "@/api/users/queries";
+import { normalizeRegistration } from "./normalize";
 
 export type UserType = "Student" | "Lecturer" | "Other";
 export type InstitutionType = "BINUS" | "Non-BINUS";
@@ -31,9 +32,10 @@ export const resolveBinusUniversity = (options: UserRegistrationOptions) =>
   );
 
 export function buildRegistrationPayload(
-  data: RegistrationData,
+  input: RegistrationData,
   options: UserRegistrationOptions,
 ) {
+  const data = normalizeRegistration(input);
   const common = {
     memberType: data.userType.toUpperCase(),
     institutionType: data.institutionType === "BINUS" ? "BINUS" : "NON_BINUS",
