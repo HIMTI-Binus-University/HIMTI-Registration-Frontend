@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   clearRegistrationDraft,
+  clearRegistrationDrafts,
+  isReregistrationAwaitingEmail,
   readRegistrationDraft,
   registrationDraftKey,
   REGISTRATION_DRAFT_TTL_MS,
@@ -129,5 +131,57 @@ describe("registration draft", () => {
     clearRegistrationDraft(context);
     expect(readRegistrationDraft(context)).toBeNull();
     expect(readRegistrationDraft(otherContext)?.step).toBe(1);
+  });
+
+  it("clears every draft, or every draft of other people", () => {
+    const draft = { step: 1, data, verificationSentFor: null };
+    const other = { ...context, userId: "user-10" };
+    writeRegistrationDraft(context, draft);
+    writeRegistrationDraft(other, draft);
+    window.localStorage.setItem("something-else", "kept");
+
+    clearRegistrationDrafts(context.userId);
+    expect(readRegistrationDraft(context)).not.toBeNull();
+    expect(readRegistrationDraft(other)).toBeNull();
+
+    clearRegistrationDrafts();
+    expect(readRegistrationDraft(context)).toBeNull();
+    expect(window.localStorage.getItem("something-else")).toBe("kept");
+  });
+
+  it("knows when a re-registration is waiting for its email link", () => {
+    const draft = { step: 2, data, verificationSentFor: data.binusEmail };
+    writeRegistrationDraft(context, draft, window.localStorage, 1000);
+    expect(isReregistrationAwaitingEmail(window.localStorage, 2000)).toBe(
+      false,
+    );
+    writeRegistrationDraft(
+      { ...context, mode: "reregister" },
+      draft,
+      window.localStorage,
+      1000,
+    );
+    expect(isReregistrationAwaitingEmail(window.localStorage, 2000)).toBe(true);
+    expect(
+      isReregistrationAwaitingEmail(
+        window.localStorage,
+        1000 + REGISTRATION_DRAFT_TTL_MS,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps the form usable when storage is full", () => {
+    const full = {
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+    } as unknown as Storage;
+    expect(() =>
+      writeRegistrationDraft(
+        context,
+        { step: 1, data, verificationSentFor: null },
+        full,
+      ),
+    ).not.toThrow();
   });
 });

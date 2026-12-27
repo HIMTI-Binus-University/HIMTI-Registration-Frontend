@@ -3,6 +3,7 @@ import apiClient from "@/config/api-client";
 import { apiPaths } from "@/constants/api";
 import { runtime } from "@/config/runtime";
 import { queryKeys } from "@/constants/query-keys";
+import { clearRegistrationDrafts } from "@/pages/register/draft";
 
 export type SessionUser = {
   id: string;
@@ -20,6 +21,8 @@ export function useSession() {
     queryKey: queryKeys.session,
     queryFn: async () => {
       const { data } = await apiClient.get<Session | null>(apiPaths.session);
+      // A session can expire without a logout, then someone else signs in here.
+      if (data) clearRegistrationDrafts(data.user.id);
       return data;
     },
     retry: false,
@@ -50,4 +53,5 @@ export async function signInWithGoogle(returnTo?: string) {
 
 export async function signOut() {
   await apiClient.post("/api/auth/sign-out");
+  clearRegistrationDrafts();
 }
