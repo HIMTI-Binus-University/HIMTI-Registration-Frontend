@@ -1,5 +1,5 @@
 import { ArrowRight, Search, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { gsap, motionEase, useGSAP } from "@/lib/motion";
@@ -42,13 +42,15 @@ function Brand() {
         data-himti-brand-target
         src="/logo-himti.png"
         alt=""
+        width={40}
+        height={40}
         className="size-8 shrink-0 object-contain sm:size-10"
       />
       <span className="leading-tight">
         <span className="block whitespace-nowrap text-xs font-bold tracking-tight text-brand-ink sm:text-sm">
           HIMTI BINUS
         </span>
-        <span className="block text-[10px] font-medium text-brand-slate sm:text-[11px]">
+        <span className="block text-[11px] font-medium text-brand-slate">
           Registrations
         </span>
       </span>
@@ -59,6 +61,7 @@ function Brand() {
 function EventCollage() {
   return (
     <div
+      role="group"
       className="event-collage order-first md:order-none"
       aria-label="HIMTI student experiences"
     >
@@ -67,7 +70,9 @@ function EventCollage() {
           <img
             src={src}
             alt={alt}
-            loading={index === 0 ? "eager" : "lazy"}
+            width={900}
+            height={600}
+            fetchPriority={index === 0 ? "high" : "auto"}
             decoding="async"
           />
         </figure>
@@ -86,30 +91,6 @@ function EventCollage() {
 
 export default function HomePage() {
   const pageRef = useRef<HTMLDivElement>(null);
-  const [assetsReady, setAssetsReady] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const sources = ["/logo-himti.png", ...eventPhotos.map(({ src }) => src)];
-    const ready = sources.map(
-      (src) =>
-        new Promise<void>((resolve) => {
-          const image = new Image();
-          image.onload = () => {
-            void image.decode?.().catch(() => undefined).finally(resolve);
-          };
-          image.onerror = () => resolve();
-          image.src = src;
-        }),
-    );
-    const timeout = window.setTimeout(() => active && setAssetsReady(true), 2500);
-    void Promise.all(ready).then(() => active && setAssetsReady(true));
-    return () => {
-      active = false;
-      window.clearTimeout(timeout);
-    };
-  }, []);
-
 
   useGSAP(
     () => {
@@ -135,7 +116,7 @@ export default function HomePage() {
       });
       return () => mm.revert();
     },
-    { scope: pageRef, dependencies: [assetsReady], revertOnUpdate: true },
+    { scope: pageRef },
   );
 
   useGSAP(
@@ -198,12 +179,6 @@ export default function HomePage() {
       ref={pageRef}
       className="home-page relative min-h-dvh overflow-x-hidden bg-background text-brand-ink"
     >
-      {!assetsReady && (
-        <main className="app-loading absolute inset-0 z-30" aria-live="polite" aria-busy="true">
-          <img src="/logo-himti.png" width={72} height={72} alt="" />
-          <strong>Preparing your HIMTI experience...</strong>
-        </main>
-      )}
       <div aria-hidden="true" className="hero-wash absolute inset-0" />
 
       <header className="home-header relative z-20 px-3 pt-3 sm:px-6 sm:pt-6">
@@ -216,13 +191,13 @@ export default function HomePage() {
             <Button
               asChild
               variant="outline"
-              className="h-9 border-0 px-2 text-xs text-brand-blue sm:h-11 sm:px-4 sm:text-sm"
+              className="h-11 border-0 px-2 text-xs text-brand-blue sm:px-4 sm:text-sm"
             >
               <Link to="/login">Log in</Link>
             </Button>
             <Button
               asChild
-              className="h-9 px-2.5 text-xs sm:h-11 sm:px-5 sm:text-sm"
+              className="h-11 px-3 text-xs sm:px-5 sm:text-sm"
             >
               <Link to="/register">
                 Join HIMTI
@@ -241,7 +216,7 @@ export default function HomePage() {
               <br />
               Show up for <span className="text-brand-blue">more.</span>
             </h1>
-            <p className="hero-description mt-3 max-w-xl text-pretty text-[13px] leading-5 text-brand-slate sm:mt-5 sm:text-base sm:leading-7 md:mt-7 md:text-lg md:leading-8">
+            <p className="hero-description mt-3 max-w-xl text-pretty text-sm leading-6 text-brand-slate sm:mt-5 sm:text-base sm:leading-7 md:mt-7 md:text-lg md:leading-8">
               Register as a HIMTI member and become part of a community where
               students learn, connect, and create unforgettable experiences
               together.
@@ -250,14 +225,14 @@ export default function HomePage() {
               <Button
                 asChild
                 variant="outline"
-                className="h-10 min-h-0 border-brand-blue/20 bg-white/70 px-3 text-sm text-brand-navy sm:h-12 sm:px-7 sm:text-base"
+                className="h-11 min-h-0 border-brand-blue/20 bg-white/70 px-3 text-sm text-brand-navy sm:h-12 sm:px-7 sm:text-base md:px-3 lg:px-7"
               >
                 <Link to="/events"><Search className="mr-2 size-4" />Browse events</Link>
               </Button>
               <Button
                 asChild
                 variant="outline"
-                className="h-10 min-h-0 border-brand-blue/20 bg-white/70 px-3 text-sm text-brand-navy sm:h-12 sm:px-7 sm:text-base"
+                className="h-11 min-h-0 border-brand-blue/20 bg-white/70 px-3 text-sm text-brand-navy sm:h-12 sm:px-7 sm:text-base md:px-3 lg:px-7"
               >
                 <a href="https://ofog.himtibinus.or.id">
                   <Sparkles className="mr-2 size-4" /> Explore HIMTI
@@ -265,7 +240,7 @@ export default function HomePage() {
               </Button>
               <Button
                 asChild
-                className="col-span-2 h-10 min-h-0 px-3 text-sm sm:h-12 sm:px-7 sm:text-base"
+                className="col-span-2 h-11 min-h-0 px-3 text-sm sm:h-12 sm:px-7 sm:text-base"
               >
                 <Link to="/register">
                   Join HIMTI <ArrowRight className="ml-2 size-5" />
