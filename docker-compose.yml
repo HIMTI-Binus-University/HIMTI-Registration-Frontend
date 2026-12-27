@@ -12,6 +12,8 @@ services:
     environment:
       VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
       VITE_APP_URL: ${VITE_APP_URL:-http://localhost:3001}
+      # Windows does not tell the container about file changes, so check for them.
+      CHOKIDAR_USEPOLLING: "true"
     ports:
       - "${FRONTEND_PORT:-3001}:3001"
     volumes:
