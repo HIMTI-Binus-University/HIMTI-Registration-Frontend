@@ -19,9 +19,9 @@ export default function RootPage() {
     return <AccountLoadError retry={() => void profile.refetch()} />;
   }
 
-  if (!profile.data.registrationCompleted) {
-    return <Navigate to="/register" replace />;
-  }
+  // Sign-in lands on /auth/callback, and the guards send unfinished people to
+  // the form from there. This page stays reachable for "Back home".
+  if (!profile.data.registrationCompleted) return <HomePage />;
 
   return <Navigate to="/dashboard" replace />;
 }
