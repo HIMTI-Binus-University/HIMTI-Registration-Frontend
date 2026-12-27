@@ -455,7 +455,6 @@ export default function RegisterPage({
       setSwitchAccountError(
         "Could not switch accounts. You are still signed in. Check your internet, then try again.",
       );
-    } finally {
       setSwitchingAccount(false);
     }
   };
@@ -585,7 +584,13 @@ export default function RegisterPage({
   ]);
 
   useEffect(() => {
-    if (!draftReady || !draftContext || submitted || saveProfile.isPending)
+    if (
+      !draftReady ||
+      !draftContext ||
+      submitted ||
+      switchingAccount ||
+      saveProfile.isPending
+    )
       return;
     writeRegistrationDraft(draftContext, {
       step,
@@ -601,6 +606,7 @@ export default function RegisterPage({
     saveProfile.isPending,
     step,
     submitted,
+    switchingAccount,
     verificationSent,
   ]);
 
