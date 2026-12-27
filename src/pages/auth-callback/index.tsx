@@ -59,10 +59,13 @@ export default function AuthCallbackPage() {
     params,
   ]);
 
-  if (profile.isError)
+  const signedOut =
+    axios.isAxiosError(profile.error) && profile.error.response?.status === 401;
+
+  if (profile.isError && !signedOut)
     return (
       <AuthLayout>
-        <section className="p-6 text-center sm:p-9">
+        <section role="alert" className="p-6 text-center sm:p-9">
           <h1 className="text-xl font-bold text-brand-navy">
             Account check failed
           </h1>
@@ -82,9 +85,10 @@ export default function AuthCallbackPage() {
 
   return (
     <AuthLayout>
-      <section className="p-6 text-center sm:p-9" aria-live="polite">
+      <section role="status" className="p-6 text-center sm:p-9">
         <LoaderCircle
           ref={spinnerRef}
+          aria-hidden="true"
           className="mx-auto size-7 text-brand-blue"
         />
         <h1 className="mt-5 text-xl font-bold text-brand-navy">

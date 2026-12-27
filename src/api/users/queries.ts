@@ -59,9 +59,27 @@ export type UserRegistrationOptions = {
   binusRegions: UserOption[];
 };
 
-export type UpdateCurrentUserProfilePayload = NonNullable<
+type StudentProfilePayload = NonNullable<
   paths["/api/user/me"]["patch"]["requestBody"]
 >["content"]["application/json"];
+
+// The generated API types do not know memberType yet. Once they are regenerated
+// from the backend, this can go back to the generated type alone.
+type NonStudentProfilePayload = {
+  name: string;
+  phoneNumber: string;
+  lineId: string;
+} & (
+  | { institutionType: "BINUS"; universityId: string; regionId: string }
+  | { institutionType: "NON_BINUS"; universityName: string }
+) &
+  (
+    | { memberType: "LECTURER"; department: string }
+    | { memberType: "OTHER"; affiliation: string }
+  );
+
+export type UpdateCurrentUserProfilePayload =
+  StudentProfilePayload | NonStudentProfilePayload;
 
 type UsersResponse = {
   msg: string;

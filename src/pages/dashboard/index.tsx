@@ -11,11 +11,12 @@ import { Button } from "@/components/ui/button";
 import { ResourceMarkdown } from "@/components/resource-markdown";
 import { gsap, motionEase, useGSAP } from "@/lib/motion";
 import { usePublicEvents } from "@/api/events/queries";
-import { useCurrentUser } from "@/api/users/queries";
+import { useCurrentUser, type UserProfile } from "@/api/users/queries";
 import {
   useMembershipResources,
   useMembershipStatus,
 } from "@/api/membership/queries";
+import { parseApiError } from "@/api/api-error";
 import { getSafeHttpUrl } from "@/utils/http-url";
 import { EventImage } from "@/components/event-image";
 import { AppHeader } from "@/components/layout/app-header";
@@ -50,6 +51,11 @@ export default function DashboardPage() {
     .join("")
     .slice(0, 2)
     .toUpperCase();
+  const focus = memberFocus(user);
+  const noPeriod =
+    resourcesQuery.isError &&
+    parseApiError(resourcesQuery.error).message ===
+      "membership_period_not_assigned";
   return (
     <main
       ref={pageRef}
@@ -75,12 +81,12 @@ export default function DashboardPage() {
               <div className="min-w-0">
                 <h1
                   id="profile-title"
-                  className="truncate text-2xl font-bold tracking-[-0.03em] sm:text-3xl"
+                  className="break-words text-2xl font-bold tracking-[-0.03em] sm:text-3xl"
                 >
                   {user.name}
                 </h1>
                 <p className="mt-2 text-sm text-blue-100">
-                  HIMTI member · {user.studyProgram?.name ?? "No study program"}
+                  HIMTI member{focus.value && ` · ${focus.value}`}
                 </p>
               </div>
             </div>
@@ -100,17 +106,15 @@ export default function DashboardPage() {
                 user.university?.name ?? user.universityName ?? "Not provided"
               }
             />
+            {user.institutionType !== "NON_BINUS" && (
+              <ProfileDetail
+                label="Region"
+                value={user.region?.name ?? "Not provided"}
+              />
+            )}
             <ProfileDetail
-              label="Region"
-              value={user.region?.name ?? "Not provided"}
-            />
-            <ProfileDetail
-              label="Study program"
-              value={
-                user.studyProgram?.name ??
-                user.studyProgramName ??
-                "Not provided"
-              }
+              label={focus.label}
+              value={focus.value ?? "Not provided"}
             />
           </dl>
         </section>
@@ -137,6 +141,26 @@ export default function DashboardPage() {
               <Link to="/reregister">Reregister now</Link>
             </Button>
           </section>
+        )}
+
+        {membershipStatus.isError && (
+          <div
+            role="alert"
+            className="mt-6 flex flex-col gap-4 rounded-2xl border border-red-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6"
+          >
+            <p className="text-sm text-red-700">
+              Your membership status could not be loaded, so a reregistration
+              notice may be missing here.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              className="shrink-0"
+              onClick={() => void membershipStatus.refetch()}
+            >
+              Check again
+            </Button>
+          </div>
         )}
 
         <section
@@ -220,7 +244,7 @@ export default function DashboardPage() {
 
         <section
           data-dashboard-motion
-          aria-labelledby="resources-title"
+          aria-labelledby="member-resources-title"
           className="mt-10 pb-6"
         >
           <SectionHeading
@@ -246,8 +270,18 @@ export default function DashboardPage() {
               ))}
             </div>
           )}
-          {resourcesQuery.isError && (
-            <div className="mt-4 rounded-2xl border border-red-200 bg-white p-6">
+          {noPeriod && (
+            <p className="mt-4 rounded-2xl border border-dashed border-brand-blue/20 bg-white p-6 text-sm leading-6 text-brand-slate">
+              {membershipStatus.data?.availablePeriod
+                ? "You are not in a member period yet. Reregister above to join one and see its resources."
+                : "You are not in a member period yet. Resources will appear here once you join one."}
+            </p>
+          )}
+          {resourcesQuery.isError && !noPeriod && (
+            <div
+              role="alert"
+              className="mt-4 rounded-2xl border border-red-200 bg-white p-6"
+            >
               <p className="text-sm text-red-700">
                 Member resources could not be loaded.
               </p>
@@ -335,11 +369,23 @@ function SectionHeading({
     </div>
   );
 }
+function memberFocus(user: UserProfile) {
+  if (user.memberType === "LECTURER")
+    return { label: "Department", value: user.department };
+  if (user.memberType === "OTHER")
+    return { label: "Affiliation", value: user.affiliation };
+  return {
+    label: "Study program",
+    value: user.studyProgram?.name ?? user.studyProgramName,
+  };
+}
 function ProfileDetail({ label, value }: { label: string; value: string }) {
   return (
     <div>
       <dt className="text-xs font-semibold text-brand-sky">{label}</dt>
-      <dd className="mt-1 text-sm font-semibold text-white">{value}</dd>
+      <dd className="mt-1 break-words text-sm font-semibold text-white">
+        {value}
+      </dd>
     </div>
   );
 }
