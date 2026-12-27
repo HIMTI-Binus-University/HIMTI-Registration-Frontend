@@ -7,7 +7,7 @@ export default defineConfig({
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "./src") } },
   test: {
     environment: "jsdom",
-    environmentOptions: { jsdom: { url: "http://localhost:3000" } },
+    environmentOptions: { jsdom: { url: "http://localhost:3001" } },
     setupFiles: "./src/test/setup.ts",
   },
 });
